@@ -1,0 +1,6 @@
+# 改行コードは LF に統一する (Windows のバッチファイルだけは CRLF)
+* text=auto eol=lf
+*.bat text eol=crlf
+*.png binary
+*.xlsx binary
+*.pptx binary
