@@ -361,3 +361,10 @@ def _format_datetime(v, sec: str) -> str:
             val = int(secs // 3600) if unit == "h" else int(secs // 60) if unit == "m" else int(secs)
             out.append(str(val).zfill(len(n)))
     return "".join(out)
+
+
+def is_date_format(fmt: str | None) -> bool:
+    """表示形式が日付・時刻用かどうか (セルへの日付入力を日付として扱うかの判定に使う)。"""
+    fmt = _LOCALE_OVERRIDES.get(fmt or "General", fmt or "General")
+    sec = _COLOR_RE.sub("", _split_sections(fmt)[0])
+    return _is_date_section(_COND_RE.sub("", sec))

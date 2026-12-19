@@ -9,10 +9,11 @@ import re
 import tempfile
 
 from PySide6.QtCore import QAbstractTableModel, QModelIndex, Qt, Signal
-from PySide6.QtGui import QAction, QFontMetrics, QGuiApplication, QKeySequence, QUndoCommand, QUndoStack
-from PySide6.QtWidgets import (
-    QAbstractItemDelegate, QFileDialog, QMenu, QMessageBox, QPlainTextEdit, QStyledItemDelegate,
-    QTableView, QVBoxLayout, QWidget,
+from PySide6.QtGui import QFontMetrics, QGuiApplication, QUndoCommand, QUndoStack
+from PySide6.QtWidgets import QAbstractItemDelegate, QFileDialog, QMessageBox, QTableView, QVBoxLayout, QWidget
+
+from .grid_edit import (
+    EditableTableMixin, MultilineEditDelegate, grid_to_tsv, paste_targets, selection_bounds, tsv_to_grid,
 )
 
 # 保存形式: (ダイアログ表示名, 区切り文字, 文字コード, BOM)
@@ -231,97 +232,13 @@ class ColsCmd(QUndoCommand):
 
 
 # ---------------------------------------------------------------------------- view
-class CellDelegate(QStyledItemDelegate):
-    """改行を含むセルは複数行エディタで編集する (1 行エディタだと改行が失われるため)。"""
-
-    def createEditor(self, parent, option, index):
-        if "\n" in (index.data(Qt.EditRole) or ""):
-            ed = QPlainTextEdit(parent)
-            ed.setFrameShape(QPlainTextEdit.Box)
-            return ed
-        return super().createEditor(parent, option, index)
-
-    def setEditorData(self, editor, index):
-        if isinstance(editor, QPlainTextEdit):
-            editor.setPlainText(index.data(Qt.EditRole) or "")
-        else:
-            super().setEditorData(editor, index)
-
-    def setModelData(self, editor, model, index):
-        if isinstance(editor, QPlainTextEdit):
-            text = editor.toPlainText()
-            if "\r\n" in (index.data(Qt.EditRole) or ""):  # エディタは \n だけになるので元の改行コードに戻す
-                text = text.replace("\n", "\r\n")
-            model.setData(index, text, Qt.EditRole)
-        else:
-            super().setModelData(editor, model, index)
-
-    def updateEditorGeometry(self, editor, option, index):
-        r = option.rect
-        if isinstance(editor, QPlainTextEdit):
-            r = r.adjusted(0, 0, max(0, 250 - r.width()), r.height() * 4)
-        editor.setGeometry(r)
-
-
-class CsvTable(QTableView):
+class CsvTable(EditableTableMixin, QTableView):
     def __init__(self, owner: "CsvView"):
         super().__init__()
-        self.owner = owner
-        self.setItemDelegate(CellDelegate(self))
-        self.setEditTriggers(QTableView.DoubleClicked | QTableView.EditKeyPressed | QTableView.AnyKeyPressed)
+        self.setItemDelegate(MultilineEditDelegate(self))
         self.setWordWrap(False)
         self.setStyleSheet("QTableView { gridline-color: #d9d9d9; }")
-        self.setContextMenuPolicy(Qt.CustomContextMenu)
-        self.customContextMenuRequested.connect(self._menu)
-        self.horizontalHeader().setContextMenuPolicy(Qt.CustomContextMenu)
-        self.horizontalHeader().customContextMenuRequested.connect(self._menu)
-        self.verticalHeader().setContextMenuPolicy(Qt.CustomContextMenu)
-        self.verticalHeader().customContextMenuRequested.connect(self._menu)
-
-    def closeEditor(self, editor, hint):
-        # Enter で確定したら Excel のように下のセルへ移動する
-        if hint == QAbstractItemDelegate.SubmitModelCache:
-            super().closeEditor(editor, QAbstractItemDelegate.NoHint)
-            self._move(1, 0)
-        else:
-            super().closeEditor(editor, hint)
-
-    def _move(self, dr, dc):
-        cur = self.currentIndex()
-        if not cur.isValid():
-            return
-        m = self.model()
-        r = max(0, min(cur.row() + dr, m.rowCount() - 1))
-        c = max(0, min(cur.column() + dc, m.columnCount() - 1))
-        self.setCurrentIndex(m.index(r, c))
-
-    def keyPressEvent(self, e):
-        if self.state() != QTableView.EditingState:
-            k = e.key()
-            if k in (Qt.Key_Return, Qt.Key_Enter):
-                self._move(-1 if e.modifiers() & Qt.ShiftModifier else 1, 0)
-                return
-            if k == Qt.Key_Delete:
-                self.owner.clear_selection()
-                return
-        super().keyPressEvent(e)
-
-    def _menu(self, pos):
-        o = self.owner
-        menu = QMenu(self)
-        for text, slot, key in (("切り取り", o.cut, QKeySequence.Cut), ("コピー", o.copy, QKeySequence.Copy),
-                                ("貼り付け", o.paste, QKeySequence.Paste), ("内容を消去", o.clear_selection, "Del")):
-            a = QAction(text, menu)
-            a.setShortcut(QKeySequence(key))
-            a.triggered.connect(slot)
-            menu.addAction(a)
-        menu.addSeparator()
-        menu.addAction("行を上に挿入", o.insert_rows)
-        menu.addAction("行を削除", o.delete_rows)
-        menu.addSeparator()
-        menu.addAction("列を左に挿入", o.insert_cols)
-        menu.addAction("列を削除", o.delete_cols)
-        menu.exec(self.sender().mapToGlobal(pos) if self.sender() is not self else self.viewport().mapToGlobal(pos))
+        self.setup_editing(owner, structure_ops=True)
 
 
 class CsvView(QWidget):
@@ -445,14 +362,10 @@ class CsvView(QWidget):
         idx = self._selected()
         if not idx:
             return
-        r0, r1 = min(i.row() for i in idx), max(i.row() for i in idx)
-        c0, c1 = min(i.column() for i in idx), max(i.column() for i in idx)
+        r0, c0, r1, c1 = selection_bounds(idx)
         r1, c1 = min(r1, max(len(self.model.rows) - 1, r0)), min(c1, max(self.model.ncols - 1, c0))
-        buf = io.StringIO()
-        w = csv.writer(buf, delimiter="\t", lineterminator="\r\n")
-        for r in range(r0, r1 + 1):
-            w.writerow([self.model.get(r, c) for c in range(c0, c1 + 1)])
-        QGuiApplication.clipboard().setText(buf.getvalue())
+        grid = [[self.model.get(r, c) for c in range(c0, c1 + 1)] for r in range(r0, r1 + 1)]
+        QGuiApplication.clipboard().setText(grid_to_tsv(grid))
 
     def cut(self):
         self.copy()
@@ -460,22 +373,10 @@ class CsvView(QWidget):
 
     def paste(self):
         text = QGuiApplication.clipboard().text()
-        if not text:
-            return
-        if text.endswith("\r\n"):
-            text = text[:-2]
-        elif text.endswith("\n"):
-            text = text[:-1]
-        grid = list(csv.reader(io.StringIO(text, newline=""), delimiter="\t")) or [[""]]
         idx = self._selected()
-        if not idx:
+        if not text or not idx:
             return
-        if len(grid) == 1 and len(grid[0]) == 1 and len(idx) > 1:
-            changes = [(i.row(), i.column(), grid[0][0]) for i in idx]  # 1 つの値を選択範囲全体に貼る
-        else:
-            r0, c0 = min(i.row() for i in idx), min(i.column() for i in idx)
-            changes = [(r0 + dr, c0 + dc, v) for dr, row in enumerate(grid) for dc, v in enumerate(row)]
-        changes = [ch for ch in changes if ch[2] != self.model.get(ch[0], ch[1])]
+        changes = [ch for ch in paste_targets(tsv_to_grid(text), idx) if ch[2] != self.model.get(ch[0], ch[1])]
         if changes:
             self.undo_stack.push(SetCellsCmd(self.model, changes, "貼り付け"))
 
