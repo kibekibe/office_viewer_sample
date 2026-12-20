@@ -7,10 +7,18 @@ PowerPoint (.pptx) と Excel (.xlsx) を表示する、Python 製のビューア
 
 ## セットアップ
 
+このフォルダ (README.md があるフォルダ) で、PowerShell から次の 2 つを実行します。最初の 1 回だけで大丈夫です。
+
 ```powershell
+# 1. このアプリ専用の Python 環境を .venv フォルダに作る (PC 全体の Python には影響しない)
 python -m venv .venv
+# 2. 必要なライブラリ (PySide6 など) を .venv にダウンロードして入れる
+#    インターネット接続が必要。容量は約 700MB、数分かかることがある
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
 ```
+
+- 入るライブラリは `requirements.txt` に書かれた PySide6 (画面)、python-pptx (PowerPoint の読み込み)、openpyxl (Excel の読み込み) と、それらが必要とするライブラリです。
+- 不要になったら `.venv` フォルダを削除すれば元に戻ります。
 
 ## 起動
 
